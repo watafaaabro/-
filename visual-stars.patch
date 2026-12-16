@@ -1,0 +1,269 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/owpengram/VisualStars.java b/TMessagesProj/src/main/java/org/telegram/owpengram/VisualStars.java
+new file mode 100644
+index 00000000..2b895c10
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/owpengram/VisualStars.java
+@@ -0,0 +1,110 @@
++package org.telegram.owpengram;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.util.Base64;
++
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.NotificationCenter;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.SerializedData;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.tgnet.tl.TL_stars;
++import org.telegram.ui.Stars.StarsController;
++
++import java.util.ArrayList;
++
++/** Local-only stars and gifts. Nothing here is sent to the server. */
++public final class VisualStars {
++    private static final String MARK = "Визуальный подарок (не настоящий)";
++
++    private static SharedPreferences prefs(int account) {
++        return ApplicationLoader.applicationContext.getSharedPreferences(
++            "visual_stars_" + UserConfig.getInstance(account).getClientUserId(), Context.MODE_PRIVATE);
++    }
++
++    public static boolean isEnabled(int account) {
++        return prefs(account).getBoolean("enabled", false);
++    }
++
++    public static void setEnabled(int account, boolean value) {
++        prefs(account).edit().putBoolean("enabled", value).apply();
++        changed(account);
++    }
++
++    public static long getBalance(int account) {
++        return prefs(account).getLong("balance", 0);
++    }
++
++    public static void setBalance(int account, long value) {
++        prefs(account).edit().putLong("balance", Math.max(0, value)).apply();
++        changed(account);
++    }
++
++    public static ArrayList<TL_stars.SavedStarGift> getGifts(int account) {
++        ArrayList<TL_stars.SavedStarGift> list = new ArrayList<>();
++        for (String item : prefs(account).getString("gifts", "").split(";")) {
++            if (item.isEmpty()) continue;
++            try {
++                SerializedData data = new SerializedData(Base64.decode(item, Base64.NO_WRAP));
++                list.add(TL_stars.SavedStarGift.TLdeserialize(data, data.readInt32(true), true));
++                data.cleanup();
++            } catch (Exception e) {
++                org.telegram.messenger.FileLog.e(e);
++            }
++        }
++        return list;
++    }
++
++    public static boolean buy(int account, TL_stars.TL_starGiftUnique gift) {
++        final long price = gift.getResellStars();
++        if (price > getBalance(account)) return false;
++
++        SerializedData copy = new SerializedData();
++        gift.serializeToStream(copy);
++        SerializedData in = new SerializedData(copy.toByteArray());
++        TL_stars.StarGift owned = TL_stars.StarGift.TLdeserialize(in, in.readInt32(false), false);
++        TLRPC.TL_peerUser me = new TLRPC.TL_peerUser();
++        me.user_id = UserConfig.getInstance(account).getClientUserId();
++        if (owned instanceof TL_stars.TL_starGiftUnique) {
++            ((TL_stars.TL_starGiftUnique) owned).owner_id = me;
++            owned.resell_amount = null;
++        }
++
++        TL_stars.TL_savedStarGift saved = new TL_stars.TL_savedStarGift();
++        saved.flags = 2 | 4 | 2048;
++        saved.from_id = me;
++        saved.date = (int) (System.currentTimeMillis() / 1000);
++        saved.gift = owned;
++        saved.message = new TLRPC.TL_textWithEntities();
++        saved.message.text = MARK;
++        saved.saved_id = -System.currentTimeMillis();
++
++        SerializedData out = new SerializedData();
++        saved.serializeToStream(out);
++        String item = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
++        prefs(account).edit()
++            .putString("gifts", item + ";" + prefs(account).getString("gifts", ""))
++            .putLong("balance", getBalance(account) - price)
++            .apply();
++        changed(account);
++        reload(account);
++        return true;
++    }
++
++    public static void clearGifts(int account) {
++        prefs(account).edit().remove("gifts").apply();
++        reload(account);
++    }
++
++    private static void reload(int account) {
++        StarsController c = StarsController.getInstance(account);
++        c.invalidateProfileGifts(0);
++        c.invalidateProfileGifts(UserConfig.getInstance(account).getClientUserId());
++    }
++
++    private static void changed(int account) {
++        NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.starBalanceUpdated);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+index a1689a57..69d457ca 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -839,6 +839,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+             long balance = c.getBalance().amount;
+             items.add(SettingCell.Factory.of(12, 0xFFEFA612, 0xFFE77512, R.drawable.settings_stars, getString(R.string.TelegramStars), null, c.balanceAvailable() && balance > 0 ? StarsIntroActivity.formatStarsAmount(c.getBalance(), 0.85f, ' ') : ""));
+         }
++        items.add(SettingCell.Factory.of(90, 0xFFEFA612, 0xFFE77512, R.drawable.settings_stars, "Визуал звезды"));
+         StarsController.getInstance(currentAccount, true).getBalance();
+         if (serverPremium && (ApplicationLoader.isBetaBuild() || ApplicationLoader.isStandaloneBuild() || ApplicationLoader.isHuaweiStoreBuild() || (StarsController.getInstance(currentAccount, true).balanceAvailable() && (StarsController.getInstance(currentAccount, true).hasTransactions() || StarsController.getInstance(currentAccount, true).getBalance().positive())))) {
+             final StarsController c = StarsController.getTonInstance(currentAccount);
+@@ -974,6 +975,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+             case 11:
+                 presentSettingFragment(new PremiumPreviewFragment("settings"));
+                 break;
++            case 90:
++                presentSettingFragment(new VisualStarsActivity());
++                break;
+             case 12:
+                 presentSettingFragment(new StarsIntroActivity());
+                 break;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
+index d2ffcd59..88ac157c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
+@@ -7995,6 +7995,13 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
+         final AmountUtils.Currency currency = gift.resale_ton_only ?
+             AmountUtils.Currency.TON : AmountUtils.Currency.STARS;
+ 
++        if (currency == AmountUtils.Currency.STARS && org.telegram.owpengram.VisualStars.isEnabled(currentAccount)) {
++            final boolean ok = org.telegram.owpengram.VisualStars.buy(currentAccount, gift);
++            android.widget.Toast.makeText(getContext(), ok ? "Визуальная покупка: подарок добавлен в ваш профиль" : "Недостаточно визуальных звёзд", android.widget.Toast.LENGTH_LONG).show();
++            if (ok) dismiss();
++            return;
++        }
++
+         if (slugStarGift != null && resale) {
+             GiftMessageBottomSheet giftMessageBottomSheet = new GiftMessageBottomSheet(getContext(), resourcesProvider, gift, to);
+             giftMessageBottomSheet.setCallback((message, hideMyName) -> {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarsController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarsController.java
+index 210d43f7..96edae5b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarsController.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarsController.java
+@@ -261,6 +261,9 @@ public class StarsController {
+                 }
+             }));
+         }
++        if (!ton && org.telegram.owpengram.VisualStars.isEnabled(currentAccount)) {
++            return TL_stars.StarsAmount.ofStars(org.telegram.owpengram.VisualStars.getBalance(currentAccount));
++        }
+         if (withMinus && minus > 0) {
+             AmountUtils.Amount b = AmountUtils.Amount.ofSafe(balance);
+             return AmountUtils.Amount.fromDecimal(Math.max(0, b.asDecimal() - minus), b.currency).toTl();
+@@ -2653,6 +2656,14 @@ public class StarsController {
+             return;
+         }
+ 
++        if (org.telegram.owpengram.VisualStars.isEnabled(currentAccount)) {
++            android.widget.Toast.makeText(context, "Выключите визуальные звёзды, чтобы купить настоящий подарок", android.widget.Toast.LENGTH_LONG).show();
++            if (whenDone != null) {
++                whenDone.run(false, null);
++            }
++            return;
++        }
++
+         if (!balanceAvailable()) {
+             getBalance(() -> {
+                 if (!balanceAvailable()) {
+@@ -3753,6 +3764,13 @@ public class StarsController {
+                     gifts.addAll(rez.gifts);
+                     lastOffset = rez.next_offset;
+                     totalCount = rez.count;
++                    if (craftingGiftId == 0 && !isCollection && (dialogId == 0 || dialogId == UserConfig.getInstance(currentAccount).getClientUserId())) {
++                        final ArrayList<TL_stars.SavedStarGift> visual = org.telegram.owpengram.VisualStars.getGifts(currentAccount);
++                        if (first) {
++                            gifts.addAll(0, visual);
++                        }
++                        totalCount += visual.size();
++                    }
+                     chat_notifications_enabled = (rez.flags & 2) != 0 ? rez.chat_notifications_enabled : null;
+                     endReached = gifts.size() > totalCount || lastOffset == null;
+                 } else {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/VisualStarsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/VisualStarsActivity.java
+new file mode 100644
+index 00000000..db2df604
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/VisualStarsActivity.java
+@@ -0,0 +1,64 @@
++package org.telegram.ui;
++
++import android.text.InputType;
++import android.view.View;
++import android.widget.EditText;
++
++import org.telegram.messenger.R;
++import org.telegram.owpengram.VisualStars;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++public class VisualStarsActivity extends UniversalFragment {
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Визуал звезды";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader("Визуал звезды"));
++        items.add(UItem.asButton(1, R.drawable.settings_stars, "Визуальные звёзды",
++            VisualStars.isEnabled(currentAccount) ? "Включено" : "Выключено"));
++        items.add(UItem.asButton(2, R.drawable.settings_stars, "Выдать звёзды",
++            String.format("%,d", VisualStars.getBalance(currentAccount)).replace(',', ' ')));
++        items.add(UItem.asButton(3, R.drawable.msg_delete, "Очистить визуальные подарки"));
++        items.add(UItem.asShadow("Визуальные звёзды отображаются только в этом приложении. Настоящие звёзды не тратятся, а подарки за визуальные звёзды видны в профиле только локально."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == 1) {
++            VisualStars.setEnabled(currentAccount, !VisualStars.isEnabled(currentAccount));
++            listView.adapter.update(true);
++        } else if (item.id == 2) {
++            EditText input = new EditText(getParentActivity());
++            input.setInputType(InputType.TYPE_CLASS_NUMBER);
++            input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
++            showDialog(new AlertDialog.Builder(getParentActivity())
++                .setTitle("Сколько звёзд?")
++                .setView(input)
++                .setPositiveButton("Выдать", (d, w) -> {
++                    try {
++                        VisualStars.setBalance(currentAccount, Math.min(999_999_999L, Long.parseLong(input.getText().toString())));
++                        listView.adapter.update(true);
++                    } catch (NumberFormatException ignore) {}
++                })
++                .setNegativeButton("Отмена", null)
++                .create());
++        } else if (item.id == 3) {
++            VisualStars.clearGifts(currentAccount);
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
